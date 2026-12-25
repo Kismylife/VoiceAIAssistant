@@ -67,7 +67,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Allow Assistant UI over lock screen
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
@@ -115,7 +114,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         requestNeededPermissions()
         updateServiceButton()
 
-        // If launched via Assistant gesture / lock screen voice command, start listening immediately
         if (intent?.action == Intent.ACTION_ASSIST || intent?.action == Intent.ACTION_VOICE_COMMAND) {
             launchVoicePrompt()
         }
@@ -170,13 +168,17 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun launchVoicePrompt() {
+        val offline = !OfflineCommandParser.isInternetAvailable(this)
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
             )
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Apna command boliye...")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, if (offline) "Offline command boliye..." else "Apna command boliye...")
+            if (offline) {
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            }
         }
         try {
             speechLauncher.launch(intent)
@@ -188,15 +190,28 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun processManualCommand(spoken: String) {
         val apiKey = getSharedPreferences("voice_ai_prefs", MODE_PRIVATE)
             .getString("api_key", "")?.trim().orEmpty()
-        tvStatus.text = "Status: Thinking..."
+        tvStatus.text = "Status: Processing..."
         appendLog("You: $spoken")
 
         uiScope.launch {
-            val cmd = GeminiClient.askGemini(apiKey, spoken)
+            val offlineCmd = OfflineCommandParser.parse(this@MainActivity, spoken)
+            val cmd = when {
+                offlineCmd != null -> offlineCmd
+                OfflineCommandParser.isInternetAvailable(this@MainActivity) ->
+                    GeminiClient.askGemini(apiKey, spoken)
+                else -> AssistantCommand(
+                    action = "chat",
+                    target = "",
+                    message = "",
+                    reply = "Internet band hai. Abhi Torch, Time, Battery, Alarm, Call ya App open bol sakte hain."
+                )
+            }
+
             val resultText = ActionExecutor.execute(this@MainActivity, cmd)
             val reply = cmd.reply.ifBlank { resultText }
-            tvStatus.text = "Status: Ready"
-            appendLog("AI: $reply")
+            val tag = if (offlineCmd != null) "[Offline]" else "[AI]"
+            tvStatus.text = if (offlineCmd != null) "Status: Offline Command Done" else "Status: Ready (Hybrid)"
+            appendLog("$tag $reply")
             tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "manual_reply")
         }
     }

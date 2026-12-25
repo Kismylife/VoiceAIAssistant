@@ -44,7 +44,7 @@ class VoiceListenerService : Service(), TextToSpeech.OnInitListener {
         super.onCreate()
         isRunning = true
         createNotificationChannel()
-        startForeground(NOTIF_ID, buildNotification("Listening for wake word..."))
+        startForeground(NOTIF_ID, buildNotification("Listening (Offline + Online Hybrid)..."))
         tts = TextToSpeech(this, this)
         initRecognizer()
         startListeningLoop()
@@ -109,6 +109,7 @@ class VoiceListenerService : Service(), TextToSpeech.OnInitListener {
         if (!isRunning || isProcessing) return
         mainHandler.post {
             try {
+                val offline = !OfflineCommandParser.isInternetAvailable(this)
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(
                         RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -116,6 +117,9 @@ class VoiceListenerService : Service(), TextToSpeech.OnInitListener {
                     )
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                    if (offline) {
+                        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                    }
                 }
                 speechRecognizer?.startListening(intent)
             } catch (_: Exception) {
@@ -149,10 +153,23 @@ class VoiceListenerService : Service(), TextToSpeech.OnInitListener {
         isProcessing = true
         emitLog("You: $commandText")
         serviceScope.launch {
-            val cmd = GeminiClient.askGemini(apiKey, commandText)
+            val offlineCmd = OfflineCommandParser.parse(this@VoiceListenerService, commandText)
+            val cmd = when {
+                offlineCmd != null -> offlineCmd
+                OfflineCommandParser.isInternetAvailable(this@VoiceListenerService) ->
+                    GeminiClient.askGemini(apiKey, commandText)
+                else -> AssistantCommand(
+                    action = "chat",
+                    target = "",
+                    message = "",
+                    reply = "Internet band hai. Abhi Torch, Time, Battery, Alarm, Call ya App open bol sakte hain."
+                )
+            }
+
             val actionNote = ActionExecutor.execute(this@VoiceListenerService, cmd)
             val replyToSpeak = cmd.reply.ifBlank { actionNote }
-            emitLog("AI: $replyToSpeak")
+            val tag = if (offlineCmd != null) "[Offline]" else "[AI]"
+            emitLog("$tag $replyToSpeak")
             tts?.speak(replyToSpeak, TextToSpeech.QUEUE_FLUSH, null, "ai_reply")
             isProcessing = false
             scheduleRestart(2500L)
